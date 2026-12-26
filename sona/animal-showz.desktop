@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Animal Showz
+GenericName=Animal Show Game
+Comment=Show off every kind of animal, played by ear or by sight
+Exec=animal-showz
+Icon=applications-games
+Terminal=false
+Categories=Game;KidsGame;
+Keywords=audio game;accessible;pets;animals;show;ribbons;races;

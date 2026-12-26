@@ -1,0 +1,299 @@
+// Animal Showz sounds and spoken messages.
+
+string ambience_file(int place) {
+	if (place == PLACE_HOME) return "sounds/amb_home.wav";
+	if (place == PLACE_PARK) return "sounds/amb_park.wav";
+	if (place == PLACE_SALON) return "sounds/amb_salon.wav";
+	if (place == PLACE_MALL) return "sounds/amb_mall.wav";
+	return "sounds/amb_show.wav";
+}
+
+// The sound that plays while you help your pet with this need here.
+string task_file(int need) {
+	if (need == NEED_SLEEPY) return "sounds/task_sleep.wav";
+	if (need == NEED_DIRTY) return "sounds/task_wash.wav";
+	if (need == NEED_BORED) return "sounds/task_play.wav";
+	if (need == NEED_STORY) return "sounds/task_story.wav";
+	if (need == NEED_SICK) return "sounds/task_vet.wav";
+	if (need == NEED_STARS) return "sounds/task_stars.wav";
+	return "sounds/task_bowl.wav";
+}
+
+// How the avatar screen works. Accessible: every choice and every change is
+// said in full words. Picture: a big picture of your character with color
+// swatches you can click or tap, and short spoken words.
+const int AVATAR_STYLE_ACCESSIBLE = 0;
+const int AVATAR_STYLE_PICTURE = 1;
+
+string avatar_style_name(int s) {
+	return (s == AVATAR_STYLE_PICTURE) ? "Picture" : "Accessible";
+}
+
+class PawSettings {
+	int volume = 0;      // dB, -30 to 0
+	bool ambience = true;
+	int touch_mode = TOUCH_MODE_TAP;
+	int avatar_style = AVATAR_STYLE_ACCESSIBLE;
+
+	string path() {
+		return get_preferences_path("SonaGroop", "AnimalShowz") + "/settings.cfg";
+	}
+
+	void load() {
+		if (!file_exists(path())) return;
+		string[]@ lines = file_get_contents(path()).split("\n");
+		for (uint i = 0; i < lines.length(); i++) {
+			string l = lines[i].trim_whitespace();
+			int eq = l.find("=");
+			if (eq <= 0) continue;
+			string k = l.substr(0, eq);
+			string v = l.substr(eq + 1);
+			if (k == "volume") volume = ph_clampi(parse_int(v), -30, 0);
+			else if (k == "ambience") ambience = (v == "1");
+			else if (k == "touch_mode") touch_mode = ph_clampi(parse_int(v), 0, 2);
+			else if (k == "avatar_style") avatar_style = ph_clampi(parse_int(v), 0, 1);
+		}
+	}
+
+	void save() {
+		file_put_contents(path(), "volume=" + volume + "\nambience=" + (ambience ? 1 : 0) + "\ntouch_mode=" + touch_mode + "\navatar_style=" + avatar_style + "\n");
+	}
+}
+
+class PawAudio {
+	sound ambience;
+	string ambience_now = "";
+	sound task_loop;
+	sound travel_loop;
+	sound@[] shots;
+	bool ambience_on = true;
+
+	void apply(PawSettings@ s) {
+		sound_master_volume = float(s.volume);
+		ambience_on = s.ambience;
+		if (!ambience_on && ambience.active) {
+			ambience.close();
+			ambience_now = "";
+		}
+	}
+
+	void play(const string&in file, float vol = 0.0, float pitch = 100.0) {
+		for (int i = int(shots.length()) - 1; i >= 0; i--) {
+			if (!shots[i].playing) shots.remove_at(i);
+		}
+		if (shots.length() > 16) {
+			shots[0].close();
+			shots.remove_at(0);
+		}
+		sound s;
+		if (!s.load(file)) return;
+		s.volume = vol;
+		s.pitch = pitch;
+		s.play();
+		shots.insert_last(s);
+	}
+
+	void set_place(int place) {
+		if (!ambience_on) return;
+		string f = ambience_file(place);
+		if (f == ambience_now && ambience.active) return;
+		if (ambience.active) ambience.close();
+		ambience_now = f;
+		if (ambience.load(f)) {
+			ambience.volume = -14.0;
+			ambience.play_looped();
+		}
+	}
+
+	void start_loop(sound@ s, const string&in file, float vol) {
+		if (s.active) s.close();
+		if (s.load(file)) {
+			s.volume = vol;
+			s.play_looped();
+		}
+	}
+
+	void stop_loop(sound@ s) {
+		if (s.active) s.close();
+	}
+
+	// The pet's own animal sound: young pets a little higher, grown pets a little lower.
+	void pet_voice(Pet@ p) {
+		if (@p == null) return;
+		if (p.is_egg()) {
+			play("sounds/egg_wobble.wav", -2.0, 100.0);
+			return;
+		}
+		float pitch = 110.0 - float(p.age) * 3.0;
+		play(g_species[p.species].sound_file(), -2.0, pitch);
+	}
+
+	void pause_all() {
+		if (ambience.active) ambience.pause();
+		if (task_loop.active) task_loop.pause();
+		if (travel_loop.active) travel_loop.pause();
+	}
+
+	void resume_all() {
+		if (ambience.active) ambience.play_looped();
+		if (task_loop.active) task_loop.play_looped();
+		if (travel_loop.active) travel_loop.play_looped();
+	}
+
+	void stop_all() {
+		stop_loop(ambience);
+		ambience_now = "";
+		stop_loop(task_loop);
+		stop_loop(travel_loop);
+		for (uint i = 0; i < shots.length(); i++) shots[i].close();
+		shots.resize(0);
+	}
+
+	// The sound of a Pet Show Star event.
+	void star_sound(World@ w, WorldEvent@ e) {
+		if (e.type == EV_SHOWLEVEL) play("sounds/show_level.wav", -3.0);
+		else if (e.type == EV_TREAT) {
+			play("sounds/treat.wav");
+			pet_voice(w.current());
+		} else if (e.type == EV_SCORE) play(e.val >= 3 ? "sounds/cheer.wav" : (e.val > 0 ? "sounds/coins.wav" : "sounds/info.wav"), -4.0);
+		else if (e.type == EV_WINRIBBON) play("sounds/ribbon.wav", -2.0);
+		else if (e.type == EV_GOAL) play("sounds/goal.wav", -2.0);
+		else if (e.type == EV_ACHIEVE) play("sounds/achievement.wav", -2.0);
+		else if (e.type == EV_ADOPT) {
+			play("sounds/hatch.wav", -4.0);
+			play(g_species[e.val].sound_file(), -2.0);
+		} else if (e.type == EV_SHOW) {
+			play(e.val == 1 ? "sounds/cheer.wav" : "sounds/coins.wav", -2.0);
+			if (e.val == 1) play("sounds/ribbon.wav");
+		} else if (e.type == EV_BUY) play("sounds/buy.wav");
+		else if (e.type == EV_CARE) {
+			play(task_file(e.val), -4.0);
+			pet_voice(w.current());
+		} else if (e.type == EV_GIFT) play("sounds/gift.wav");
+		else if (e.type == EV_NO_MONEY) play("sounds/no_money.wav");
+		else if (e.type == EV_TASK_DONE || e.type == EV_LEVEL) play("sounds/coins.wav", -4.0);
+		else if (e.type == EV_GROW) play("sounds/grow_up.wav");
+		else if (e.type == EV_DRESS) {
+			play("sounds/avatar.wav");
+			pet_voice(w.current());
+		} else play("sounds/info.wav", -6.0);
+	}
+
+	// Turns a world event into sound and speech.
+	void handle(World@ w, WorldEvent@ e) {
+		if (e.type >= EV_SHOWLEVEL) {
+			star_sound(w, e);
+			// The first news interrupts; levels, goals and achievements wait their turn.
+			say(e.text, e.type == EV_TREAT || e.type == EV_SCORE || e.type == EV_ADOPT);
+		} else if (e.type == EV_NEED) {
+			pet_voice(w.current());
+			play("sounds/need_chime.wav", -6.0);
+			say(e.text, false);
+		} else if (e.type == EV_TASK_START) {
+			if (e.val == NEED_HUNGRY || e.val == NEED_THIRSTY) play("sounds/task_bowl.wav");
+			else start_loop(task_loop, task_file(e.val), -4.0);
+			say(e.text, true);
+		} else if (e.type == EV_TASK_DONE) {
+			stop_loop(task_loop);
+			play("sounds/coins.wav", -2.0);
+			say(e.text, true);
+		} else if (e.type == EV_LEVEL) {
+			play("sounds/coins.wav", -4.0);
+			say(e.text, false);
+		} else if (e.type == EV_GROW) {
+			play("sounds/grow_up.wav");
+			pet_voice(w.current());
+			say(e.text, false);
+		} else if (e.type == EV_HATCH) {
+			play("sounds/hatch.wav");
+			say(e.text, false);
+		} else if (e.type == EV_TRAVEL) {
+			stop_loop(task_loop);
+			if (e.val == 2) play("sounds/skates.wav");
+			else start_loop(travel_loop, (e.val == 1) ? "sounds/scooter.wav" : "sounds/walk.wav", -3.0);
+			say(e.text, true);
+		} else if (e.type == EV_ARRIVE) {
+			stop_loop(travel_loop);
+			set_place(e.val);
+			say(e.text, true);
+		} else if (e.type == EV_BUY) {
+			play("sounds/buy.wav");
+			say(e.text, true);
+		} else if (e.type == EV_NO_MONEY) {
+			play("sounds/no_money.wav");
+			say(e.text, true);
+		} else if (e.type == EV_RIBBON) {
+			play("sounds/ribbon.wav");
+			say(e.text, true);
+		} else if (e.type == EV_TRADE) {
+			play("sounds/trade.wav");
+			say(e.text, true);
+		} else if (e.type == EV_GIFT) {
+			play("sounds/gift.wav");
+			say(e.text, true);
+		} else if (e.type == EV_EAT) {
+			play("sounds/eat.wav");
+			say(e.text, true);
+		} else if (e.type == EV_DRINK) {
+			play("sounds/drink.wav");
+			say(e.text, true);
+		} else if (e.type == EV_PLAY) {
+			play("sounds/task_play.wav");
+			say(e.text, true);
+		} else if (e.type == EV_CARE) {
+			play(task_file(e.val), -4.0);
+			say(e.text, true);
+		} else if (e.type == EV_DRESS) {
+			play("sounds/avatar.wav");
+			if (e.val == 1) pet_voice(w.current());
+			say(e.text, true);
+		} else if (e.type == EV_TOGETHER) {
+			if (e.val == 1 || e.val == 3) play("sounds/task_play.wav", -4.0);
+			else if (e.val == 6) play("sounds/avatar.wav");
+			pet_voice(w.current());
+			say(e.text, true);
+		} else if (e.type == EV_TRICK) {
+			pet_voice(w.current());
+			play("sounds/grow_up.wav");
+			say(e.text, true);
+		} else if (e.type == EV_GAME) {
+			play((e.val > 0) ? "sounds/coins.wav" : "sounds/info.wav", -2.0);
+			say(e.text, true);
+		} else if (e.type == EV_SALON) {
+			play("sounds/salon.wav");
+			pet_voice(w.current());
+			say(e.text, true);
+		} else if (e.type == EV_STROLLER) {
+			play("sounds/stroller.wav", -3.0);
+			say(e.text, true);
+		} else if (e.type == EV_WALK || e.type == EV_FRIEND) {
+			play("sounds/coins.wav", -2.0);
+			pet_voice(w.current());
+			say(e.text, true);
+		} else if (e.type == EV_SHOW) {
+			play(e.val == 1 ? "sounds/cheer.wav" : "sounds/coins.wav", -2.0);
+			if (e.val == 1) play("sounds/ribbon.wav");
+			say(e.text, true);
+		} else if (e.type == EV_BEACH) {
+			play(e.val == 0 ? "sounds/shell.wav" : "sounds/splash.wav", -2.0);
+			if (e.val == 2) pet_voice(w.current());
+			say(e.text, true);
+		} else if (e.type == EV_CAMP) {
+			play(e.val == 1 ? "sounds/coins.wav" : "sounds/info.wav", -4.0);
+			say(e.text, true);
+		} else if (e.type == EV_HUNT) {
+			play(e.val == 2 ? "sounds/coins.wav" : "sounds/info.wav", -4.0);
+			say(e.text, e.val != 0);
+		} else if (e.type == EV_EGG_FOUND) {
+			play("sounds/egg_found.wav");
+			play("sounds/egg_wobble.wav", -4.0);
+			say(e.text, true);
+		} else if (e.type == EV_GEAR) {
+			play("sounds/gear.wav");
+			say(e.text, true);
+		} else {
+			play("sounds/info.wav", -6.0);
+			say(e.text, true);
+		}
+	}
+}

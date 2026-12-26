@@ -1,0 +1,702 @@
+// Animal Showz: show off every kind of animal. An accessible pet show game for
+// Windows, Linux and Sona, and Android, made with NVGT. Played fully by ear
+// with a screen reader, with pictures, mouse and touch for sighted players.
+// Copyright (C) 2026 Carol and Josh (jhdrummer3). AGPL-3.0 or later.
+// Made from the Pet Show Star part of Paw Haven.
+
+#pragma asset "sounds"
+#pragma asset "pictures"
+#pragma asset "fonts"
+#pragma document "README.txt"
+#pragma document "CREDITS.txt"
+
+#include "menu.nvgt"
+#include "src/world.nvgt"
+#include "src/speech_touch.nvgt"
+#include "src/audio.nvgt"
+#include "src/view.nvgt"
+#include "src/together.nvgt"
+#include "src/adventures_ui.nvgt"
+#include "src/brain_games.nvgt"
+#include "src/show_ui.nvgt"
+
+World@ g_world = null;   // the game being played, or null on the title menus
+PawAudio g_audio;
+PawSettings g_settings;
+timer g_tick_timer;
+timer g_autosave;
+bool g_quit_to_title = false;
+
+void tick_game() {
+	if (@g_world == null) {
+		g_tick_timer.restart();
+		return;
+	}
+	float dt = float(g_tick_timer.elapsed) / 1000.0;
+	g_tick_timer.restart();
+	if (dt > 0.25) dt = 0.25;
+	g_world.update(dt);
+	if (g_world.achievements_waiting) g_world.check_achievements();
+	WorldEvent@[] evs = g_world.take_events();
+	for (uint i = 0; i < evs.length(); i++) g_audio.handle(g_world, evs[i]);
+	if (g_autosave.elapsed > 30000) {
+		g_world.save();
+		g_autosave.restart();
+	}
+}
+
+void paw_menu_callback(menu@ m, string data) {
+	touch_monitor();
+	touch_release_simulated_keys();
+	tick_game();
+	if (key_pressed(KEY_AC_BACK)) {
+		simulate_key_down(KEY_ESCAPE);
+		g_back_escape_down = true;
+	}
+	if (system_is_mobile) {
+		if (key_pressed(KEY_RIGHT)) {
+			g_last_input_ms = ticks();
+			simulate_key_down(KEY_DOWN);
+			g_menu_sim_key = KEY_DOWN;
+		} else if (key_pressed(KEY_LEFT)) {
+			g_last_input_ms = ticks();
+			simulate_key_down(KEY_UP);
+			g_menu_sim_key = KEY_UP;
+		}
+	}
+	// S: hear your pet, coins and place (also tap and hold on a phone).
+	if (@g_world != null && key_pressed(KEY_S) && !key_down(KEY_LCTRL) && !key_down(KEY_RCTRL)) {
+		say(g_world.status(), true);
+	}
+	bool back = false;
+	int clicked = g_view.draw_screen(m, back);
+	if (clicked >= 0) {
+		m.set_focused_item(clicked, false);
+		simulate_key_down(KEY_RETURN);
+		g_menu_sim_key = KEY_RETURN;
+	} else if (back && !g_back_escape_down) {
+		simulate_key_down(KEY_ESCAPE);
+		g_back_escape_down = true;
+	}
+}
+
+menu@ make_menu(string intro) {
+	menu m;
+	m.intro_text = intro;
+	m.click_sound = "menu_move";
+	m.select_sound = "menu_select";
+	m.edge_sound = "menu_edge";
+	m.open_sound = "menu_open";
+	m.close_sound = "menu_close";
+	m.sounds_prefix = "sounds/";
+	m.sounds_suffix = ".wav";
+	m.wrap = true;
+	m.focus_first_item = true;
+	m.first_letter_nav = false;
+	@m.background_callback = paw_menu_callback;
+	return m;
+}
+
+string nav_hint() {
+	if (system_is_mobile) return g_talkback_running ? " Swipe to move, double tap to choose." : " Swipe to move, double tap to choose.";
+	return " Arrows to move, Enter to choose, Escape to go back.";
+}
+
+string run_menu(menu@ m) {
+	int idx = m.run();
+	if (idx < 0) return "";
+	return m.selected_item_id;
+}
+
+// ---- The show grounds: everything starts here ----
+
+// Changes the picture and the background sound.
+void go_place(int place) {
+	if (@g_world == null) return;
+	if (g_world.place == place) return;
+	g_world.place = place;
+	g_audio.set_place(place);
+}
+
+void show_grounds_screen() {
+	string keep = "";
+	bool first = true;
+	new_visitors(g_world);
+	while (@g_world != null && !g_quit_to_title) {
+		World@ w = g_world;
+		go_place(PLACE_SHOW);
+		w.start_goals(today_number());
+		farewell_check();
+		if (g_quit_to_title) return;
+		if (w.pets.length() == 0) {
+			adopt_screen();
+			// Escape: ask again, or go to the title.
+			if (w.pets.length() == 0) game_menu();
+			first = false;
+			continue;
+		}
+		Pet@ p = w.current();
+		if (@p == null) {
+			w.companion = w.pets[0].id;
+			@p = w.current();
+		}
+		string n = p.name();
+		string news = star_news(w);
+		menu@ m = make_menu((news.empty() ? "" : news + " ") + "Show Grounds. " + n + ", show level " + p.show_level + " of " + MAX_SHOW_LEVEL + "." + (first ? nav_hint() : ""));
+		first = false;
+		m.add_item("Hear how " + n + " is doing", "card");
+		if (w.gift_ready(today_number())) m.add_item("Your daily gift is ready! Open it", "gift");
+		if (p.nickname.empty() && !p.name_asked) m.add_item("Give your new " + g_species[p.species].name + " a name", "name");
+		m.add_item("Enter the show: " + g_show_cats.length() + " kinds of ribbons to win, at every age", "show");
+		m.add_item("Training games: get smarter, stronger and more beautiful, and climb levels", "train");
+		m.add_item("Races: run against five other animals", "race");
+		m.add_item("Cozy Barn: feed, wash and care for " + n, "care");
+		m.add_item("Treat jar: as many treats as you like, free", "treats");
+		m.add_item("Play with " + n + " and teach tricks", "together");
+		m.add_item("Take " + n + " for a walk", "walk");
+		m.add_item("Make friends: other animals are here", "friends");
+		m.add_item("Dress up " + n, "dress");
+		m.add_item("Animal Shopping Center: jackets, sweaters, dresses, bow ties and more", "mall");
+		m.add_item("Beauty Salon: baths, fur styles, nail polish and more", "salon");
+		m.add_item("Ribbon wall: " + total_ribbons(p) + (total_ribbons(p) == 1 ? " ribbon" : " ribbons"), "ribbons");
+		m.add_item("Daily goals: " + w.goals_done() + " of " + GOALS_A_DAY + " done today", "goals");
+		m.add_item("Achievements: " + w.achieved.length() + " of " + g_achievements.length(), "achieve");
+		m.add_item("My Animals: " + w.pets.length() + " of " + MAX_PETS + ". Choose, adopt, or open the memory book", "animals");
+		m.add_item("Game menu", "menu");
+		m.focus_first_item = false;
+		int at = keep.empty() ? 0 : m.get_item_index(keep);
+		m.set_focused_item(at >= 0 ? at : 0, false);
+		string id = run_menu(m);
+		if (id.empty()) id = "menu";
+		else keep = id;
+		if (id == "card") {
+			string[] names = {"Go back"};
+			string[] ids = {"back"};
+			star_page(p.name() + " the " + g_species[p.species].name + ". " + show_card(p) + " " + life_words(p) + (p.wearing_text().empty() ? "" : " Wearing " + p.wearing_text() + ".")
+				+ " Difficulty of the games: " + show_tier(p.show_level) + " of " + SHOW_TIERS + ". You have " + w.money + " coins.", names, ids);
+		} else if (id == "gift") {
+			w.take_gift(today_number());
+		} else if (id == "name") {
+			name_pet_screen(p);
+		} else if (id == "show") {
+			star_show_screen();
+		} else if (id == "train") {
+			go_place(PLACE_PARK);
+			training_screen();
+		} else if (id == "race") {
+			go_place(PLACE_PARK);
+			race_screen();
+		} else if (id == "care") {
+			go_place(PLACE_HOME);
+			care_screen();
+		} else if (id == "treats") {
+			treat_screen();
+		} else if (id == "together") {
+			together_screen();
+		} else if (id == "walk") {
+			walk_screen();
+		} else if (id == "friends") {
+			friends_screen();
+			new_visitors(w);
+		} else if (id == "dress") {
+			dress_screen();
+		} else if (id == "mall") {
+			go_place(PLACE_MALL);
+			mall_screen();
+		} else if (id == "salon") {
+			go_place(PLACE_SALON);
+			salon_screen();
+		} else if (id == "ribbons") {
+			ribbon_wall_screen(p);
+		} else if (id == "goals") {
+			goals_screen();
+		} else if (id == "achieve") {
+			achievements_screen();
+		} else if (id == "animals") {
+			animals_screen();
+		} else if (id == "menu") {
+			game_menu();
+		}
+		if (@g_world != null) g_world.save();
+	}
+}
+
+// "Level 12 of 60, Little. " and, for an old animal, its golden year.
+string life_words(Pet@ p) {
+	string t = "Growing up: level " + p.level + " of " + MAX_LEVEL + ", " + age_name(p.age) + ".";
+	if (golden_year(p) > 0) t += " Golden year " + golden_year(p) + " of " + golden_years(p) + ".";
+	return t;
+}
+
+// ---- The barn: care ----
+
+void care_screen() {
+	World@ w = g_world;
+	int[] kinds = {NEED_HUNGRY, NEED_THIRSTY, NEED_DIRTY, NEED_SLEEPY, NEED_BORED, NEED_STORY, NEED_SICK, NEED_STARS};
+	string[] words = {"Fill the food bowl", "Pour fresh water", "Give a warm bath", "Take a nap in the straw", "Run and play", "Read a story", "See the vet for a checkup", "Watch the stars"};
+	int keep = 0;
+	while (true) {
+		Pet@ p = w.current();
+		if (@p == null) return;
+		menu@ m = make_menu("Cozy Barn. Care helps " + p.name() + " grow and pays coins. Each kind works once between shows, races and games." + nav_hint());
+		if (keep > 0) m.automatic_intro = false;
+		for (uint i = 0; i < kinds.length(); i++) m.add_item(words[i] + ((p.cared & (1 << kinds[i])) != 0 ? ", done" : ""), "" + i);
+		m.add_item("A free treat", "treat");
+		m.add_item("Go back", "back");
+		m.focus_first_item = false;
+		m.set_focused_item(keep, false);
+		string id = run_menu(m);
+		if (id.empty() || id == "back") return;
+		keep = m.get_item_index(id);
+		if (id == "treat") give_treat(w, random(0, g_treats.length() - 1));
+		else w.give_care(kinds[parse_int(id)]);
+		// Said as part of the next screen, so nothing talks over it.
+		string news = star_news(w);
+		say(news, true);
+		w.save();
+		// Focus only moves to the next kind after it was done.
+		if (id != "treat" && keep < int(kinds.length()) - 1) keep++;
+	}
+}
+
+// ---- My Animals ----
+
+void animals_screen() {
+	World@ w = g_world;
+	while (true) {
+		menu@ m = make_menu("My Animals. You have " + w.pets.length() + ", with room for " + MAX_PETS + ". Choose one to be your star." + nav_hint());
+		for (uint i = 0; i < w.pets.length(); i++) m.add_item(w.pets[i].describe() + (w.pets[i].id == w.companion ? ", with you now" : ""), "" + w.pets[i].id);
+		m.add_item("Adopt an animal", "adopt");
+		if (w.memories.length() > 0) m.add_item("Memory book: " + w.memories.length() + (w.memories.length() == 1 ? " animal" : " animals") + " you loved", "memories");
+		m.add_item("Go back", "back");
+		string id = run_menu(m);
+		if (id.empty() || id == "back") return;
+		if (id == "memories") {
+			memory_book_screen();
+			continue;
+		}
+		if (id == "adopt") {
+			int before = w.pets.length();
+			adopt_screen();
+			if (int(w.pets.length()) > before) return;
+			continue;
+		}
+		w.choose_companion(parse_int(id));
+		tick_game();
+		g_audio.pet_voice(w.current());
+		w.save();
+		return;
+	}
+}
+
+// ---- Clothes ----
+
+string clothes_line(World@ w, int i) {
+	ClothesType@ c = g_clothes[i];
+	return c.name + ", " + c.price + " coins, for the " + wear_slot_name(c.slot).lower() + (w.clothes_owned[i] ? ", you have it" : "");
+}
+
+void shop_clothes() {
+	World@ w = g_world;
+	menu@ m = make_menu("Everyday clothes. Clothes are yours to keep, and any of your pets can wear them. You have " + w.money + " coins." + nav_hint());
+	for (uint i = 0; i < g_clothes.length(); i++) {
+		if (g_clothes[i].species >= 0 || g_clothes[i].holiday || g_clothes[i].shop >= 0) continue; // these have their own lists
+		m.add_item(clothes_line(w, i), "" + i);
+	}
+	m.add_item("Go back", "back");
+	while (true) {
+		string id = run_menu(m);
+		if (id.empty() || id == "back") return;
+		int i = parse_int(id);
+		if (w.buy_clothes(i)) {
+			m.set_item_text(m.get_item_index(id), clothes_line(w, i));
+			w.save();
+		}
+		m.automatic_intro = false;
+	}
+}
+
+void dress_screen() {
+	World@ w = g_world;
+	Pet@ p = w.current();
+	if (@p == null || p.is_egg()) {
+		say("Choose an animal first, under My Animals.", true);
+		return;
+	}
+	int keep = 0;
+	bool first = true;
+	while (true) {
+		string now = p.wearing_text();
+		menu@ m = make_menu("Dress up " + p.name() + ". " + (now.empty() ? p.They() + " is not wearing anything." : p.They() + " is wearing " + now + ".") + nav_hint());
+		if (!first) m.automatic_intro = false;
+		first = false;
+		for (int slot = 0; slot < WEAR_SLOTS; slot++) {
+			int c = p.wearing[slot];
+			m.add_item(wear_slot_name(slot) + ": " + (c >= 0 ? g_clothes[c].name : "nothing"), "" + slot);
+		}
+		m.add_item("Hear what " + p.they() + " is wearing", "hear");
+		m.add_item("Done", "back");
+		m.focus_first_item = false;
+		m.set_focused_item(keep, false);
+		string id = run_menu(m);
+		if (id.empty() || id == "back") return;
+		keep = m.get_item_index(id);
+		if (id == "hear") {
+			say(now.empty() ? p.name() + " is not wearing anything." : p.name() + " is wearing " + now + ".", true);
+			continue;
+		}
+		int slot = parse_int(id);
+		menu@ c = make_menu(wear_slot_name(slot) + ". What should " + p.name() + " wear?" + nav_hint());
+		int n = 0;
+		for (uint i = 0; i < g_clothes.length(); i++) {
+			if (g_clothes[i].slot != slot || !w.clothes_owned[i] || !g_clothes[i].fits(p.species)) continue;
+			c.add_item(g_clothes[i].name + (p.wearing[slot] == int(i) ? ", wearing it now" : ""), "" + i);
+			n++;
+		}
+		if (n == 0) {
+			say(slot == WEAR_COSTUME ? "You have no costume that fits " + p.name() + " yet. Buy one at the Animal Shopping Center." : "You have no clothes for the " + wear_slot_name(slot).lower() + " yet. Buy some at the Animal Shopping Center or the Animal Shopping Center.", true);
+			continue;
+		}
+		if (p.wearing[slot] >= 0) c.add_item("Take it off", "off");
+		c.add_item("Go back", "back");
+		string pick = run_menu(c);
+		if (pick.empty() || pick == "back") continue;
+		w.dress(slot, pick == "off" ? -1 : parse_int(pick));
+		tick_game();
+		w.save();
+	}
+}
+
+// ---- Your avatar ----
+
+World@ playing_world() {
+	return (@g_world != null) ? g_world : g_view.world;
+}
+
+void avatar_said(const string&in text) {
+	sound s;
+	s.load("sounds/avatar.wav");
+	s.play();
+	say(text, true);
+	wait(1);
+}
+
+bool avatar_part_screen(Avatar@ a, int part) {
+	AvatarPart@ ap = g_avatar_parts[part];
+	bool acc = g_settings.avatar_style == AVATAR_STYLE_ACCESSIBLE;
+	string intro = ap.name + ". Now: " + a.option(part) + ".";
+	if (acc) intro += " There are " + ap.options.length() + " choices.";
+	menu@ m = make_menu(intro + nav_hint());
+	for (uint i = 0; i < ap.options.length(); i++) {
+		string t = ap.options[i];
+		if (acc) t += ", " + (i + 1) + " of " + ap.options.length();
+		if (int(i) == a.get(part)) t += ", you have this now";
+		m.add_item(t, "" + i);
+	}
+	m.add_item("Go back without changing", "back");
+	m.focus_first_item = false;
+	m.set_focused_item(a.get(part), false);
+	g_avatar_edit.part = part;
+	string id = run_menu(m);
+	g_avatar_edit.part = -1;
+	if (id.empty() || id == "back") return false;
+	a.set(part, parse_int(id));
+	if (acc) avatar_said(ap.name + " is now " + a.option(part) + ". You look like this: " + a.describe());
+	else avatar_said(a.option(part) + ".");
+	return true;
+}
+
+void avatar_screen() {
+	World@ w = playing_world();
+	if (@w == null) return;
+	Avatar@ a = w.avatar;
+	g_avatar_edit.active = true;
+	g_avatar_edit.part = -1;
+	@g_avatar_edit.av = a;
+	int keep = 0;
+	bool first = true;
+	while (true) {
+		bool acc = g_settings.avatar_style == AVATAR_STYLE_ACCESSIBLE;
+		string intro = "Your avatar.";
+		if (first) intro += acc ? " You look like this: " + a.describe() + " Choose what to change." : " Choose what to change. Click a picture to pick it.";
+		menu@ m = make_menu(intro + nav_hint());
+		m.intro_interrupt = true;
+		if (!first) m.automatic_intro = false;
+		first = false;
+		for (int i = 0; i < AV_PARTS; i++) m.add_item(g_avatar_parts[i].name + ": " + a.option(i), "" + i);
+		m.add_item("Your name: " + (w.player_name.empty() ? "not chosen yet" : w.player_name), "name");
+		m.add_item("Hear how you look", "describe");
+		m.add_item("Surprise me: a random look", "random");
+		m.add_item("Avatar screen: " + avatar_style_name(g_settings.avatar_style) + ". Choose to switch to "
+			+ avatar_style_name(1 - g_settings.avatar_style), "style");
+		m.add_item("Done", "back");
+		m.focus_first_item = false;
+		m.set_focused_item(keep, false);
+		string id = run_menu(m);
+		if (id.empty() || id == "back") break;
+		keep = m.get_item_index(id);
+		if (id == "name") {
+			player_name_screen();
+		} else if (id == "describe") {
+			say("You look like this: " + a.describe(), true);
+		} else if (id == "random") {
+			for (int i = 0; i < AV_PARTS; i++) a.set(i, random(0, int(g_avatar_parts[i].options.length()) - 1));
+			avatar_said("New look! " + a.describe());
+		} else if (id == "style") {
+			g_settings.avatar_style = 1 - g_settings.avatar_style;
+			g_settings.save();
+			if (g_settings.avatar_style == AVATAR_STYLE_ACCESSIBLE)
+				say("Avatar screen: Accessible. Every choice says its full name and how you look.", true);
+			else
+				say("Avatar screen: Picture. A big picture of you, with choices you can click or tap.", true);
+		} else {
+			avatar_part_screen(a, parse_int(id));
+		}
+		w.save();
+	}
+	g_avatar_edit.active = false;
+	@g_avatar_edit.av = null;
+	w.save();
+}
+
+void game_menu() {
+	g_audio.pause_all();
+	while (true) {
+		menu@ m = make_menu("Game menu. Time is paused." + nav_hint());
+		m.add_item("Back to the game", "resume");
+		m.add_item("Hear how your animal is doing", "status");
+		m.add_item("Change your avatar", "avatar");
+		m.add_item("How to play", "help");
+		m.add_item("Learn the sounds", "sounds");
+		m.add_item("Settings", "settings");
+		m.add_item("Save and go to the title menu", "quit");
+		// Time stands still while this menu is open.
+		World@ saved = g_world;
+		@g_world = null;
+		@g_view.world = saved;
+		string id = run_menu(m);
+		@g_world = saved;
+		g_tick_timer.restart();
+		if (id.empty() || id == "resume") break;
+		if (id == "status") say(g_world.status(), true);
+		else if (id == "avatar") avatar_screen();
+		else if (id == "help") how_to_play();
+		else if (id == "sounds") learn_sounds();
+		else if (id == "settings") settings_menu();
+		else if (id == "quit") {
+			g_world.save();
+			g_quit_to_title = true;
+			break;
+		}
+	}
+	g_audio.resume_all();
+}
+
+void learn_sounds() {
+	string[] names;
+	string[] files;
+	// Every pet's own sound first, then the rest.
+	for (uint i = 0; i < g_species.length(); i++) {
+		names.insert_last(g_species[i].name + ": " + g_species[i].word);
+		files.insert_last("pet_" + g_species[i].sound);
+	}
+	string[] more_names = {"Filling a bowl", "Bath", "A nap", "Playing", "Story time", "Vet checkup", "Watching the stars",
+		"Coins earned", "A new animal", "Growing up", "Buying something", "Not enough coins", "Winning a ribbon", "Changing your avatar", "Daily gift", "Walking",
+		"Show Grounds", "Training Field", "Cozy Barn", "Animal Shopping Center", "Beauty Salon", "Salon treatment", "The crowd cheers",
+		"Climbing show levels", "Eating a treat", "Right answer", "Wrong answer", "Jumping an obstacle", "Pulling the sled",
+		"Race start", "Galloping", "Daily goal done", "Achievement", "Saying goodbye"};
+	string[] more_files = {"task_bowl", "task_wash", "task_sleep", "task_play", "task_story", "task_vet", "task_stars",
+		"coins", "hatch", "grow_up", "buy", "no_money", "ribbon", "avatar", "gift", "walk",
+		"amb_show", "amb_park", "amb_home", "amb_mall", "amb_salon", "salon", "cheer",
+		"show_level", "treat", "correct", "wrong", "hop", "pull",
+		"race_start", "gallop", "goal", "achievement", "farewell"};
+	for (uint i = 0; i < more_names.length(); i++) {
+		names.insert_last(more_names[i]);
+		files.insert_last(more_files[i]);
+	}
+	menu@ m = make_menu("Learn the sounds. Every animal has its own sound, from a real animal. Press Enter on one to hear it." + nav_hint());
+	for (uint i = 0; i < names.length(); i++) m.add_item(names[i], "" + i);
+	m.add_item("Go back", "back");
+	m.select_sound = "";
+	sound preview;
+	while (true) {
+		string id = run_menu(m);
+		if (preview.active) preview.close();
+		if (id.empty() || id == "back") return;
+		preview.load("sounds/" + files[parse_int(id)] + ".wav");
+		preview.play();
+		m.automatic_intro = false;
+	}
+}
+
+string volume_words(int db) {
+	return (100 + db * 3) + " percent";
+}
+
+void settings_menu() {
+	menu@ m = make_menu("Settings." + nav_hint());
+	int i_vol = m.add_item("Volume: " + volume_words(g_settings.volume), "volume");
+	int i_amb = m.add_item("Place sounds: " + (g_settings.ambience ? "On" : "Off"), "ambience");
+	int i_touch = -1;
+	if (!system_is_mobile) i_touch = m.add_item("Touch Screen: " + touch_mode_name(g_settings.touch_mode), "touch");
+	int i_avatar = m.add_item("Avatar screen: " + avatar_style_name(g_settings.avatar_style), "avatar_style");
+	int i_phone = -1;
+	if (system_is_mobile) i_phone = m.add_item("Phone Speech: " + speech_mode_name(g_speech_mode), "phone");
+	m.add_item("Speech and screen reader settings", "tts");
+	m.add_item("Go back", "back");
+	while (true) {
+		string id = run_menu(m);
+		if (id.empty() || id == "back") break;
+		if (id == "volume") {
+			g_settings.volume -= 3;
+			if (g_settings.volume < -30) g_settings.volume = 0;
+			m.set_item_text(i_vol, "Volume: " + volume_words(g_settings.volume));
+			say(m.get_item_text(i_vol), true);
+		} else if (id == "ambience") {
+			g_settings.ambience = !g_settings.ambience;
+			m.set_item_text(i_amb, "Place sounds: " + (g_settings.ambience ? "On" : "Off"));
+			say(m.get_item_text(i_amb), true);
+		} else if (id == "touch") {
+			g_settings.touch_mode = (g_settings.touch_mode + 1) % 3;
+			g_touch_mode = g_settings.touch_mode;
+			m.set_item_text(i_touch, "Touch Screen: " + touch_mode_name(g_settings.touch_mode));
+			say(m.get_item_text(i_touch), true);
+		} else if (id == "avatar_style") {
+			g_settings.avatar_style = 1 - g_settings.avatar_style;
+			m.set_item_text(i_avatar, "Avatar screen: " + avatar_style_name(g_settings.avatar_style));
+			say(m.get_item_text(i_avatar) + ((g_settings.avatar_style == AVATAR_STYLE_ACCESSIBLE) ? ". Every choice is said in full words." : ". A big picture with choices to click or tap."), true);
+		} else if (id == "phone") {
+			set_speech_mode((g_speech_mode + 1) % 3);
+			m.set_item_text(i_phone, "Phone Speech: " + speech_mode_name(g_speech_mode));
+		} else if (id == "tts") {
+			tts_config(tts, true);
+		}
+		g_settings.save();
+		g_audio.apply(g_settings);
+		if (g_settings.ambience && @g_view.world != null) g_audio.set_place(g_view.world.place);
+		m.automatic_intro = false;
+	}
+}
+
+// ---- Help ----
+
+void how_to_play() {
+	menu@ m = make_menu("How to play. Use up and down to read." + nav_hint());
+	string[] lines = {
+		"Animal Showz is a show for every kind of animal. Raise them, dress them, teach them tricks, and win ribbons. You start with 20,000 coins, and your first animal is free.",
+		"Everything starts at the Show Grounds. Choose what to do from the list. Nothing is ever timed.",
+		"Show levels: every animal climbs from level 1 to 2,000. Training games, races and shows climb levels: 3 for a perfect score, 2 for a great one, 1 for a good one. Each level makes your animal smarter, wiser and happier.",
+		"The higher the level, the harder the games: longer words, more to remember, faster rivals. There are 20 steps of difficulty. You can hear every question again.",
+		"Smart games: Spelling Bee, Show Trivia, Dress Up Challenge, Shopping Trip, Trick Time, Word Hunt and Word Scramble. Each has its own ribbon, and together they win the Smart Ribbon.",
+		"More training games: the Agility Course for stamina, the Sled Pull for strength, Manners Class for behavior, and Grooming Day for looks.",
+		"Races: six races against five other animals. On each stretch choose to jog, trot, run or sprint. Running takes energy, and jogging gives it back. Sprint downhill, and take it easy uphill and in mud. Every place wins a ribbon.",
+		"The show: animals of every age can win, from Tiny to Elder. There are 26 kinds of ribbons, like Best Dressed, Best Behaved, Smartest, Sweetest, Cutest, Best Smile and Agility. The judges ask three questions, and they look at skills, looks and happiness too. Win Best of Kind to enter Best in Show.",
+		"Shows get bigger every 200 show levels: from the Neighborhood Show to the Town, County, State, Regional, National, International, World, Royal and Legends Shows.",
+		"Ribbons come in ten ranks: Green, White, Pink, Yellow, Red, Blue, Purple, Silver, Gold and Rainbow. There is a level ribbon every 10 show levels, so 200 of them on the way to the top.",
+		"Cozy Barn: food, water, a bath, a nap, play, a story, a vet checkup and the stars. Each kind of care works once between shows, races and games. It pays coins and helps your animal grow. No animal ever goes hungry if you skip it.",
+		"Care ribbons: a Blue Ribbon after you care for an animal 8 times, and a Gold Ribbon after 20. Find them at the end of the show list.",
+		"Growing up: level 1 to 60, from Tiny to Little, Playful, Brave, Wise and Elder. Every kind of care, training game, race and show helps.",
+		"Old age: at level 60 an animal lives its golden years, 10 of them, and one more for every 200 show levels. A golden year is 50 shows, races or training games, so your animal never gets older while you are away. The game tells you when the last golden year starts. After it, your animal passes away peacefully of old age. It stays in the memory book under My Animals, and you may adopt a new one.",
+		"My Animals: you can have up to 10 at a time. Choose which one is your star, or adopt any of 62 kinds: dogs, cats, horses, ponies, monkeys, tigers, bears, elephants, and magical ones too.",
+		"Treats: the treat jar is never empty and always free. Give as many as you like. A treat makes an animal happier, and wakes up one that is resting after a show.",
+		"Beauty has 10 levels, from Cute to Breathtaking. Grooming Day, the Dress Up Challenge, clothes and the Beauty Salon all help. Happiness has 8 levels.",
+		"Tricks: choose Play with your animal. Each kind of animal has 5 tricks. You can also cuddle, play fetch, dance and take a photo.",
+		"Animal Shopping Center: ten shops with jackets, sweaters, dresses, bow ties, collars, hats, glasses, shoes, shirts and whole outfits, and also everyday clothes and costumes. Clothes are yours to keep, and any of your animals can wear them. A costume made for one kind of animal fits only that kind.",
+		"Walks: 8 steps, and things happen on the way. Choose what to do, and find coins. Make friends: play Tag, Tug of War, Memory Match, Tic Tac Toe and more with other animals. Walks and games make your animal tired. It rests by itself, and a nap in the barn helps at once.",
+		"Daily goals: five new goals every day. Each one pays 150 coins, and all five pay 500 more. Achievements: 100 of them, from Bronze to Rainbow. Daily gift: open it once a day, for more coins each day in a row.",
+		"Your avatar: the person you play as. Choose Change your avatar in the game menu.",
+		"Every animal has its own sound, from a real animal, and its picture is a real photo. Hear them all in Learn the sounds.",
+		"Keys: arrows and Enter to choose, Escape to go back or open the game menu, S to hear how your animal is doing. The game saves by itself.",
+		"Mouse: point at a choice and click it. Right click goes back. Touch screen on a computer: tap a choice, or use the Up, Down and Back buttons."
+	};
+	for (uint i = 0; i < lines.length(); i++) m.add_item(lines[i], "x");
+	for (uint i = 0; i < touch_gesture_help.length(); i++) m.add_item("Phone: " + touch_gesture_help[i], "x");
+	m.add_item("About: Animal Showz, copyright 2026 Carol and Josh, jhdrummer3. Free software, AGPL 3.0. The people who made the animal recordings and photos are named in CREDITS.txt.", "x");
+	m.add_item("Go back", "back");
+	while (true) {
+		string id = run_menu(m);
+		if (id.empty() || id == "back") return;
+		say(m.get_item_text(m.selected_item), true);
+		m.automatic_intro = false;
+	}
+}
+
+// ---- Starting ----
+
+string save_path() {
+	return get_preferences_path("SonaGroop", "AnimalShowz") + "/save.txt";
+}
+
+void start_game(bool fresh) {
+	World w;
+	w.save_path = save_path();
+	string hi = "";
+	if (fresh || !w.load()) {
+		w.new_game();
+		w.save();
+		@g_view.world = w;
+		menu@ c = make_menu("Welcome to Animal Showz! First, do you want to make your avatar, the person you play as?" + nav_hint());
+		c.add_item("Yes, make my avatar now", "yes");
+		c.add_item("Later. I can do it from the game menu", "no");
+		if (run_menu(c) == "yes") avatar_screen();
+		if (w.player_name.empty()) player_name_screen();
+	} else {
+		say(w.player_name.empty() ? "Welcome back!" : "Welcome back, " + w.player_name + "!", false);
+	}
+	@g_world = w;
+	@g_view.world = w;
+	g_quit_to_title = false;
+	w.place = PLACE_SHOW;
+	w.start_goals(today_number());
+	g_tick_timer.restart();
+	g_autosave.restart();
+	g_audio.set_place(w.place);
+	show_grounds_screen();
+	w.save();
+	g_audio.stop_all();
+	@g_world = null;
+	@g_view.world = null;
+}
+
+void main() {
+	init_catalog();
+	init_items();
+	init_clothes();
+	init_avatar_parts();
+	g_view.setup(show_window("Animal Showz"));
+	g_settings.load();
+	g_touch_mode = g_settings.touch_mode;
+	g_audio.apply(g_settings);
+	touch_setup();
+	say("Welcome to Animal Showz! " + android_start_hint(), true);
+	bool first = true;
+	while (true) {
+		bool has_save = file_exists(save_path());
+		menu@ m = make_menu("Animal Showz. Every animal can be a star." + nav_hint());
+		m.intro_interrupt = !first;
+		first = false;
+		if (has_save) m.add_item("Continue your game", "continue");
+		m.add_item(has_save ? "Start over with a new game" : "New game", "new");
+		m.add_item("How to play", "help");
+		m.add_item("Learn the sounds", "sounds");
+		m.add_item("Settings", "settings");
+		m.add_item("Exit", "exit");
+		string id = run_menu(m);
+		if (id == "continue") start_game(false);
+		else if (id == "new") {
+			if (has_save) {
+				menu@ c = make_menu("Start over? Your animals, ribbons and coins will be gone.");
+				c.add_item("No, keep my game", "no");
+				c.add_item("Yes, start over", "yes");
+				if (run_menu(c) != "yes") continue;
+			}
+			start_game(true);
+		} else if (id == "help") how_to_play();
+		else if (id == "sounds") learn_sounds();
+		else if (id == "settings") settings_menu();
+		else if (id == "exit" || id.empty()) break;
+	}
+	g_settings.save();
+	say("Goodbye!", true);
+	wait(400);
+}

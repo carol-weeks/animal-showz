@@ -1,0 +1,139 @@
+// Playing with your animal, teaching tricks, and choosing names (from Paw Haven).
+
+int game_ask(const string&in intro, string[]@ options, int focus = 0) {
+	menu@ m = make_menu(intro);
+	for (uint i = 0; i < options.length(); i++) m.add_item(options[i], "" + i);
+	m.add_item("Stop playing", "stop");
+	m.focus_first_item = false;
+	m.set_focused_item(ph_clampi(focus, 0, options.length() - 1), false);
+	string id = run_menu(m);
+	if (id.empty() || id == "stop") return -1;
+	return parse_int(id);
+}
+
+void game_sound(const string&in name) {
+	sound s;
+	if (s.load("sounds/" + name + ".wav")) {
+		s.play_wait();
+	}
+}
+
+string pet_or_friend(World@ w) {
+	Pet@ p = w.current();
+	if (@p == null || p.is_egg()) return "Your friend";
+	return p.name();
+}
+
+void together_screen() {
+	World@ w = g_world;
+	int keep = 0;
+	while (@g_world != null && !g_quit_to_title) {
+		Pet@ p = w.current();
+		if (@p == null) {
+			say("Choose an animal first, under My Animals.", true);
+			return;
+		}
+		string n = p.name();
+		menu@ m = make_menu("Play with " + n + "." + nav_hint());
+		m.add_item("Pet and cuddle " + p.them(), "0");
+		if (!p.is_egg()) {
+			m.add_item("Play fetch", "1");
+			m.add_item("Talk to " + p.them(), "2");
+			m.add_item("Dance party", "3");
+			Species@ s = g_species[p.species];
+			int known = p.trick_count();
+			if (known < int(s.tricks.length())) m.add_item("Teach a trick. " + n + " knows " + known + " of " + s.tricks.length(), "4");
+			else m.add_item("Teach a trick. " + n + " knows them all", "4");
+			m.add_item("Show off a trick" + (known > 0 ? ": " + p.trick_list() : ""), "5");
+			m.add_item("Take a photo", "6");
+			m.add_item("Dress up " + p.them() + (p.wearing_text().empty() ? "" : ". Wearing " + p.wearing_text()), "dress");
+			m.add_item(p.nickname.empty() ? "Give " + n + " a name" : "Change " + n + "'s name", "name");
+			m.add_item("Girl or boy: " + (p.gender == 1 ? "girl" : (p.gender == 2 ? "boy" : "not chosen yet")), "gender");
+		} else {
+			m.add_item("Talk to it", "2");
+		}
+		m.add_item("Go back", "back");
+		m.focus_first_item = false;
+		m.set_focused_item(keep, false);
+		if (keep > 0) m.automatic_intro = false;
+		string id = run_menu(m);
+		if (id.empty() || id == "back") return;
+		keep = m.get_item_index(id);
+		if (id == "name") name_pet_screen(p);
+		else if (id == "dress") dress_screen();
+		else if (id == "gender") gender_screen(p);
+		else w.play_together(parse_int(id));
+		tick_game();
+		w.save();
+	}
+}
+
+void name_pet_screen(Pet@ p) {
+	World@ w = playing_world();
+	if (@p == null || p.is_egg() || @w == null) return;
+	string kind = g_species[p.species].name;
+	menu@ m = make_menu("Choose a name for your " + kind + ", or spell your own." + nav_hint());
+	m.add_item("Spell my own name", "spell");
+	for (uint i = 0; i < g_pet_names.length(); i++) m.add_item(g_pet_names[i], "n" + i);
+	m.add_item("Not now", "back");
+	string id = run_menu(m);
+	p.name_asked = true;
+	if (id.empty() || id == "back") return;
+	string chosen = "";
+	if (id == "spell") chosen = spell_name_screen(kind);
+	else chosen = g_pet_names[parse_int(id.substr(1))];
+	if (chosen.empty()) return;
+	w.set_name(p.id, chosen);
+	if (p.gender == 0) gender_screen(p);
+	w.save();
+}
+
+string spell_name_screen(const string&in kind) {
+	string name = "";
+	string letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+	int keep = 0;
+	while (true) {
+		menu@ m = make_menu("Spell a name for your " + kind + ". So far: " + (name.empty() ? "nothing" : name + ", spelled " + spell_out(name)) + "." + nav_hint());
+		m.add_item("Done", "done");
+		for (uint i = 0; i < letters.length(); i++) m.add_item(letters.substr(i, 1), "l" + i);
+		m.add_item("Space", "space");
+		m.add_item("Delete the last letter", "del");
+		m.add_item("Cancel", "back");
+		m.focus_first_item = false;
+		m.set_focused_item(keep, false);
+		m.intro_interrupt = true;
+		string id = run_menu(m);
+		if (id.empty() || id == "back") return "";
+		keep = m.get_item_index(id);
+		if (id == "done") {
+			if (clean_name(name).empty()) {
+				say("Choose some letters first.", true);
+				continue;
+			}
+			return name;
+		}
+		if (id == "del") {
+			if (!name.empty()) name = name.substr(0, name.length() - 1);
+		} else if (id == "space") {
+			if (!name.empty() && name.substr(name.length() - 1) != " ") name += " ";
+		} else if (name.length() < 20) {
+			string c = letters.substr(parse_int(id.substr(1)), 1);
+			bool cap = name.empty() || name.substr(name.length() - 1) == " ";
+			name += cap ? c : c.lower();
+		}
+	}
+	return "";
+}
+
+void gender_screen(Pet@ p) {
+	World@ w = playing_world();
+	if (@p == null || p.is_egg() || @w == null) return;
+	menu@ m = make_menu("Is " + p.name() + " a girl or a boy?" + nav_hint());
+	m.add_item("Girl", "1");
+	m.add_item("Boy", "2");
+	m.add_item("Not now", "back");
+	string id = run_menu(m);
+	if (id.empty() || id == "back") return;
+	w.set_gender(p.id, parse_int(id));
+	w.save();
+}
